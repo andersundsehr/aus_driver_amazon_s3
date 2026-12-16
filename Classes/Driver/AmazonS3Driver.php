@@ -916,8 +916,19 @@ class AmazonS3Driver extends AbstractHierarchicalFilesystemDriver implements Str
             // search folders on the current level (non-recursive)
             $response = $this->getListObjects($folderIdentifier, ['Delimiter' => '/']);
             if (isset($response['CommonPrefixes']) && $response['CommonPrefixes']) {
+                $listedFolder = $folderIdentifier;
+                $this->normalizeFolderIdentifier($listedFolder);
                 foreach ($response['CommonPrefixes'] as $folderCandidate) {
                     $key = '/' . $folderCandidate['Prefix'];
+                    // Keys with an empty path segment ("/image.jpg", "folder//image.jpg") make S3 report
+                    // the prefix "/" or "folder//", which normalizes to the listed folder itself.
+                    // Returning it would make TYPO3 descend into the same folder endlessly.
+                    $candidateFolder = $key;
+                    $this->normalizeFolderIdentifier($candidateFolder);
+                    if ($candidateFolder === $listedFolder) {
+                        continue;
+                    }
+
                     $folderName = basename(rtrim($key, '/'));
                     if (!$this->applyFilterMethodsToDirectoryItem($folderNameFilterCallbacks, $folderName, $key, $folderIdentifier)) {
                         continue;

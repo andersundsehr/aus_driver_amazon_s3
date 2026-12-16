@@ -13,6 +13,7 @@
 
 namespace AUS\AusDriverAmazonS3\Tests\Unit\Driver;
 
+use ReflectionProperty;
 use TYPO3\CMS\Core\Cache\Backend\TransientMemoryBackend;
 use TYPO3\CMS\Core\Cache\Frontend\VariableFrontend;
 use AUS\AusDriverAmazonS3\Driver\AmazonS3Driver;
@@ -226,5 +227,63 @@ class AmazonS3DriverTest extends TestCase
         $this->assertEquals('video/youtube', $info['mimetype']);
         $this->assertEquals(12345, $info['size']);
         $this->assertEquals($this->driver->getStorageUid(), $info['storage']);
+    }
+
+    #[Test]
+    public function testGetFoldersInFolderSkipsPrefixOfKeysWithLeadingSlash(): void
+    {
+        // An object key like "/legacy.jpg" makes S3 report the common prefix "/" at the bucket root.
+        $this->mockListObjectsWithDelimiter('', ['/', 'folder1/']);
+
+        $folders = $this->driver->getFoldersInFolder('/');
+
+        $this->assertSame(['/folder1/' => '/folder1/'], $folders);
+        foreach ($folders as $folder) {
+            $this->assertNotSame('/', $this->driver->getFolderInfoByIdentifier($folder)['identifier']);
+        }
+    }
+
+    #[Test]
+    public function testGetFoldersInFolderSkipsPrefixOfKeysWithDoubleSlash(): void
+    {
+        // An object key like "folder1//legacy.jpg" makes S3 report the common prefix "folder1//".
+        $this->mockListObjectsWithDelimiter('folder1/', ['folder1//', 'folder1/subfolder11/']);
+
+        $folders = $this->driver->getFoldersInFolder('/folder1/');
+
+        $this->assertSame(['/folder1/subfolder11/' => '/folder1/subfolder11/'], $folders);
+        foreach ($folders as $folder) {
+            $this->assertNotSame('folder1/', $this->driver->getFolderInfoByIdentifier($folder)['identifier']);
+        }
+    }
+
+    #[Test]
+    public function testGetFoldersInFolderKeepsRegularPrefixes(): void
+    {
+        $this->mockListObjectsWithDelimiter('', ['folder1/', 'folder2/', '_processed_/']);
+
+        $this->assertSame(
+            ['/folder1/' => '/folder1/', '/folder2/' => '/folder2/'],
+            $this->driver->getFoldersInFolder('/')
+        );
+    }
+
+    /**
+     * @param string[] $commonPrefixes
+     */
+    private function mockListObjectsWithDelimiter(string $prefix, array $commonPrefixes): void
+    {
+        // getFoldersInFolder() filters the processing folder, which is otherwise read from the storage record
+        (new ReflectionProperty(AmazonS3Driver::class, 'processingFolder'))->setValue($this->driver, '_processed_');
+        // the request cache outlives a single test, so drop listings mocked by other tests
+        GeneralUtility::makeInstance(CacheManager::class)->getCache('ausdriveramazons3_requestcache')->flush();
+        $this->s3Client->listObjectsV2([
+            'Bucket' => $this->testConfiguration['bucket'],
+            'Prefix' => $prefix,
+            'Delimiter' => '/',
+        ])->willReturn(new Result([
+            'CommonPrefixes' => array_map(static fn(string $commonPrefix): array => ['Prefix' => $commonPrefix], $commonPrefixes),
+            'IsTruncated' => false,
+        ]));
     }
 }
